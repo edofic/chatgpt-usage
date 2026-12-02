@@ -77,7 +77,41 @@ def database():
         CREATE INDEX IF NOT EXISTS collection_runs_provider_id
           ON collection_runs (provider, id);
     """)
+    _migrate_antigravity_account(connection)
     return connection
+
+
+def _migrate_antigravity_account(connection):
+    """Merge a single legacy ag:<sub> Antigravity account into ag:default."""
+    default_id = antigravity.DEFAULT_ACCOUNT_ID
+    legacy_accounts = [
+        row["account_id"]
+        for row in connection.execute(
+            """SELECT DISTINCT account_id FROM samples
+               WHERE provider = 'antigravity' AND account_id != ?
+               LIMIT 2""",
+            (default_id,),
+        )
+    ]
+    if len(legacy_accounts) != 1:
+        return
+    legacy_id = legacy_accounts[0]
+    collision = connection.execute(
+        """SELECT 1 FROM samples a
+           JOIN samples b
+             ON a.sampled_at = b.sampled_at AND a.source_key = b.source_key
+           WHERE a.account_id = ? AND b.provider = 'antigravity' AND b.account_id = ?
+           LIMIT 1""",
+        (default_id, legacy_id),
+    ).fetchone()
+    if collision:
+        return
+    with connection:
+        connection.execute(
+            """UPDATE samples SET account_id = ?
+               WHERE provider = 'antigravity' AND account_id = ?""",
+            (default_id, legacy_id),
+        )
 
 
 def read_limits():

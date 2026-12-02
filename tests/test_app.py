@@ -388,6 +388,48 @@ class AntigravityTest(unittest.TestCase):
         self.assertEqual(dash["windows"][0]["used_percent"], 15)
         self.assertTrue(dash["providers"]["codex"]["last_run"]["ok"])
 
+    def test_legacy_antigravity_account_migration(self):
+        import sqlite3
+        reset = self.start + self.week
+
+        def seed(rows):
+            if self.db_path.exists():
+                self.db_path.unlink()
+            with app.database() as conn:
+                conn.executemany(
+                    """INSERT INTO samples (sampled_at, account_id, source_key, limit_id,
+                                            window_kind, duration_mins, resets_at, used_percent, provider)
+                       VALUES (?, ?, 'antigravity:gemini-weekly', 'gemini', 'week', 10080, ?, ?, 'antigravity')""",
+                    [(ts, acct, reset, pct) for ts, acct, pct in rows],
+                )
+            conn.close()
+            app.database().close()
+            chk = sqlite3.connect(self.db_path)
+            try:
+                return sorted(r[0] for r in chk.execute(
+                    "SELECT DISTINCT account_id FROM samples WHERE provider = 'antigravity'"
+                ))
+            finally:
+                chk.close()
+
+        # Single legacy account merges cleanly with non-colliding ag:default rows.
+        accounts = seed([(self.start, "ag:user-123", 12.0), (self.start + 300, "ag:default", 15.0),
+                         (self.start + 600, "ag:user-123", 18.0)])
+        self.assertEqual(accounts, ["ag:default"])
+        dash = app.dashboard()
+        self.assertEqual(len(dash["windows"][0]["samples"]), 3)
+        self.assertEqual(dash["windows"][0]["used_percent"], 18.0)
+
+        # Multiple legacy accounts and exact timestamp collisions are left untouched.
+        self.assertEqual(
+            seed([(self.start, "ag:user-1", 10.0), (self.start + 600, "ag:user-2", 20.0)]),
+            ["ag:user-1", "ag:user-2"],
+        )
+        self.assertEqual(
+            seed([(self.start, "ag:default", 10.0), (self.start, "ag:user-1", 12.0)]),
+            ["ag:default", "ag:user-1"],
+        )
+
 
 class AntigravityCliTest(unittest.TestCase):
     def setUp(self):
@@ -396,93 +438,55 @@ class AntigravityCliTest(unittest.TestCase):
 
     def fake_agy(self, script_body):
         executable = Path(self.directory.name) / "agy"
-        executable.write_text(
-            "#!/usr/bin/env python3\nimport json, sys, time\n" + script_body,
-            encoding="utf-8",
-        )
+        executable.write_text("#!/usr/bin/env python3\nimport json, sys, time\n" + script_body, encoding="utf-8")
         executable.chmod(0o700)
         return executable
 
     def test_read_limits_runs_agy_usage_json_and_parses_command_data(self):
         import antigravity
-        agy = self.fake_agy('''
-assert sys.argv[1:] == ["usage", "--json"]
-print(json.dumps({
-    "conversation_id": "",
-    "status": "SUCCESS",
-    "response": "Gemini Models\\tWeekly Limit Remaining\\t14%\\t2026-12-08T15:56:10Z\\n",
-    "command": {
-        "name": "usage",
-        "data": {
-            "groups": [
-                {
-                    "name": "Gemini Models",
-                    "description": "Models within this group: Gemini 4 Neon",
-                    "buckets": [
-                        {
-                            "id": "gemini-weekly",
-                            "name": "Weekly Limit Remaining",
-                            "window": "weekly",
-                            "remaining_fraction": 0.1352439671754837,
-                            "reset_time": "2026-12-08T15:56:10Z",
-                        },
-                        {
-                            "id": "gemini-5h",
-                            "name": "Five Hour Limit Remaining",
-                            "window": "5h",
-                            "remaining_fraction": 1,
-                            "reset_time": "1970-01-01T00:00:00Z",
-                        },
-                    ],
-                }
-            ]
-        },
-    },
-}))
-''')
+        payload = {
+            "status": "SUCCESS",
+            "command": {"name": "usage", "data": {"groups": [{
+                "name": "Gemini Models",
+                "buckets": [
+                    {"id": "gemini-weekly", "window": "weekly",
+                     "remaining_fraction": 0.1352439671754837, "reset_time": "2026-12-08T15:56:10Z"},
+                    {"id": "gemini-5h", "window": "5h",
+                     "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"},
+                ],
+            }]}},
+        }
+        agy = self.fake_agy(f'assert sys.argv[1:] == ["usage", "--json"]\nprint(json.dumps({payload!r}))\n')
         result = antigravity.read_limits(str(agy))
         self.assertEqual(result["accountId"], "ag:default")
-        rows = antigravity.parsed_samples(result, 1_800_000_000)
-        by_key = {row[2]: row for row in rows}
+        by_key = {row[2]: row for row in antigravity.parsed_samples(result, 1_800_000_000)}
         self.assertEqual(set(by_key), {"antigravity:gemini-weekly", "antigravity:gemini-5h"})
         self.assertAlmostEqual(by_key["antigravity:gemini-weekly"][9], 86.475603, places=4)
         self.assertGreater(by_key["antigravity:gemini-weekly"][8], 0)
-        self.assertEqual(by_key["antigravity:gemini-5h"][9], 0.0)
-        self.assertEqual(by_key["antigravity:gemini-5h"][8], 0)
+        self.assertEqual((by_key["antigravity:gemini-5h"][8], by_key["antigravity:gemini-5h"][9]), (0, 0.0))
 
-    def test_read_limits_reports_auth_required_without_leaking_output(self):
-        import antigravity
-        agy = self.fake_agy('''
-print("Error: Please sign in to view account usage. secret-detail", file=sys.stderr)
-sys.exit(1)
-''')
-        with self.assertRaisesRegex(antigravity.AntigravityError, "^antigravity_auth_required$"):
-            antigravity.read_limits(str(agy))
-
-    def test_read_limits_handles_missing_binary_errors_bad_json_and_timeout(self):
+    def test_read_limits_errors_and_timeout(self):
         import antigravity
         with self.assertRaisesRegex(antigravity.AntigravityError, "^antigravity_unconfigured$"):
             antigravity.read_limits("")
-
         with self.assertRaisesRegex(antigravity.AntigravityError, "^antigravity_unavailable$"):
             antigravity.read_limits("/nonexistent/agy")
 
-        failing_agy = self.fake_agy('print("internal failure", file=sys.stderr)\nsys.exit(2)\n')
-        with self.assertRaisesRegex(antigravity.AntigravityError, "^antigravity_quota_unavailable$"):
-            antigravity.read_limits(str(failing_agy))
+        cases = [
+            ('print("Please sign in. secret-detail", file=sys.stderr)\nsys.exit(1)\n', "antigravity_auth_required"),
+            ('print("internal failure", file=sys.stderr)\nsys.exit(2)\n', "antigravity_quota_unavailable"),
+            ('print("not-json")\n', "antigravity_quota_unavailable"),
+            ('print(json.dumps({"status": "ERROR", "command": {"name": "usage", "data": {}}}))\n',
+             "antigravity_quota_unavailable"),
+        ]
+        for script, expected in cases:
+            with self.subTest(expected=expected):
+                with self.assertRaisesRegex(antigravity.AntigravityError, f"^{expected}$"):
+                    antigravity.read_limits(str(self.fake_agy(script)))
 
-        bad_json_agy = self.fake_agy('print("not-json")\n')
-        with self.assertRaisesRegex(antigravity.AntigravityError, "^antigravity_quota_unavailable$"):
-            antigravity.read_limits(str(bad_json_agy))
-
-        non_success_agy = self.fake_agy('print(json.dumps({"status": "ERROR", "command": {"name": "usage", "data": {}}}))\n')
-        with self.assertRaisesRegex(antigravity.AntigravityError, "^antigravity_quota_unavailable$"):
-            antigravity.read_limits(str(non_success_agy))
-
-        slow_agy = self.fake_agy('time.sleep(5)\n')
         with patch.object(antigravity, "AGY_TIMEOUT", 0.1):
             with self.assertRaisesRegex(antigravity.AntigravityError, "^antigravity_timeout$"):
-                antigravity.read_limits(str(slow_agy))
+                antigravity.read_limits(str(self.fake_agy("time.sleep(5)\n")))
 
     def test_parse_reset_time_handles_epoch_zero_and_go_fractional_seconds(self):
         import antigravity
