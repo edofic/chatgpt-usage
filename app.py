@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlparse
 ROOT = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("DATABASE_PATH", ROOT / "data" / "usage.sqlite"))
 CODEX_BIN = os.environ.get("CODEX_BIN", "codex")
-ANTIGRAVITY_TOKEN_PATH = os.environ.get("ANTIGRAVITY_TOKEN_PATH", "").strip()
+AGY_BIN = os.environ.get("AGY_BIN", "").strip()
 KINDS = {300: "5h", 10080: "week"}
 RESET_TOLERANCE = 60  # Reported reset timestamps can vary by a few seconds.
 PROVIDERS = ("codex", "antigravity")
@@ -155,9 +155,9 @@ def read_limits():
 
 
 def read_antigravity_limits():
-    if not ANTIGRAVITY_TOKEN_PATH:
+    if not AGY_BIN:
         raise CollectionError("antigravity_unconfigured")
-    return antigravity.read_limits(ANTIGRAVITY_TOKEN_PATH)
+    return antigravity.read_limits(AGY_BIN)
 
 
 def parsed_samples(result, sampled_at):
@@ -243,7 +243,7 @@ def collect_locked(min_age):
             connection, "codex", now, min_age,
             lambda at: parsed_samples(read_limits(), at),
         )
-        if ANTIGRAVITY_TOKEN_PATH:
+        if AGY_BIN:
             ag_exit = _collect_provider(
                 connection, "antigravity", now, min_age,
                 lambda at: antigravity.parsed_samples(read_antigravity_limits(), at),
@@ -366,7 +366,7 @@ def dashboard():
             "last_run": run,
             "providers": {
                 "codex": {"configured": True, "last_run": provider_runs["codex"]},
-                "antigravity": {"configured": bool(ANTIGRAVITY_TOKEN_PATH),
+                "antigravity": {"configured": bool(AGY_BIN),
                                 "last_run": provider_runs["antigravity"]},
             },
             "server_time": int(time.time()),
