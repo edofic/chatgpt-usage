@@ -198,45 +198,47 @@ class AntigravityTest(unittest.TestCase):
         self.week = 10080 * 60
         self.five = 300 * 60
 
-    def sample_summary(self, *, three_p_reset=None, three_p_remaining=1.0, argon_remaining=1.0,
+    def sample_summary(self, *, three_p_reset="1970-01-01T00:00:00Z", three_p_remaining=1.0, argon_remaining=1.0,
                        argon_reset="2026-11-28T16:30:34Z"):
-        three_p_week = {"bucketId": "3p-weekly", "window": "weekly", "remainingFraction": three_p_remaining}
-        three_p_5h = {"bucketId": "3p-5h", "window": "5h", "remainingFraction": three_p_remaining}
+        three_p_week = {"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                        "remaining_fraction": three_p_remaining}
+        three_p_5h = {"id": "3p-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                      "remaining_fraction": three_p_remaining}
         if three_p_reset:
-            three_p_week["resetTime"] = three_p_reset
-            three_p_5h["resetTime"] = three_p_reset
+            three_p_week["reset_time"] = three_p_reset
+            three_p_5h["reset_time"] = three_p_reset
         return {
-            "accountId": "ag:user-123",
+            "accountId": "ag:default",
             "summary": {
                 "groups": [
                     {
-                        "displayName": "Gemini Models",
+                        "name": "Gemini Models",
                         "description": "Models within this group: Gemini 4 Neon, Gemini 4 Hydrogen, Gemini 3.8 Flash",
                         "buckets": [
-                            {"bucketId": "gemini-weekly", "window": "weekly",
-                             "resetTime": "2026-11-28T11:23:22Z", "remainingFraction": 0.9273819},
-                            {"bucketId": "gemini-5h", "window": "5h",
-                             "resetTime": "2026-11-21T21:23:22Z", "remainingFraction": 0.96950996},
+                            {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                             "reset_time": "2026-11-28T11:23:22Z", "remaining_fraction": 0.9273819},
+                            {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                             "reset_time": "2026-11-21T21:23:22Z", "remaining_fraction": 0.96950996},
                         ],
                     },
                     {
-                        "displayName": "Claude and GPT models",
+                        "name": "Claude and GPT models",
                         "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5, GPT-OSS 120B",
                         "buckets": [three_p_week, three_p_5h],
                     },
                     {
-                        "displayName": "Gemini 4 Argon",
+                        "name": "Gemini 4 Argon",
                         "description": "For paid Pro plans, Argon quota is separate.",
                         "buckets": [
-                            {"bucketId": "gemini-argon-wtu-weekly", "window": "weekly",
-                             "resetTime": argon_reset, "remainingFraction": argon_remaining},
+                            {"id": "gemini-argon-wtu-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                             "reset_time": argon_reset, "remaining_fraction": argon_remaining},
                         ],
                     },
                 ]
             },
         }
 
-    def test_antigravity_parsing_handles_all_groups_and_omitted_resets(self):
+    def test_antigravity_parsing_handles_all_groups_and_unanchored_resets(self):
         import antigravity
         rows = antigravity.parsed_samples(self.sample_summary(), self.start)
         by_key = {row[2]: row for row in rows}
@@ -253,8 +255,12 @@ class AntigravityTest(unittest.TestCase):
         self.assertEqual(by_key["antigravity:gemini-argon-wtu-weekly"][3], "gemini-argon")
         self.assertEqual(by_key["antigravity:gemini-argon-wtu-weekly"][10], "antigravity")
 
+        rows_omitted = antigravity.parsed_samples(self.sample_summary(three_p_reset=None), self.start)
+        by_key_omitted = {row[2]: row for row in rows_omitted}
+        self.assertEqual(by_key_omitted["antigravity:3p-5h"][8], 0)
+
         with self.assertRaisesRegex(antigravity.AntigravityError, "^antigravity_no_windows$"):
-            antigravity.parsed_samples({"accountId": "ag:1", "summary": {"groups": []}}, self.start)
+            antigravity.parsed_samples({"accountId": "ag:default", "summary": {"groups": []}}, self.start)
 
     def test_unanchored_idle_cycles_transition_to_active_and_back(self):
         connection = app.database()
@@ -316,7 +322,7 @@ class AntigravityTest(unittest.TestCase):
             "primary": {"windowDurationMins": 300, "usedPercent": 14, "resetsAt": self.start + self.five},
             "secondary": {"windowDurationMins": 10080, "usedPercent": 26, "resetsAt": self.start + self.week},
         }}}
-        with patch.object(app, "ANTIGRAVITY_TOKEN_PATH", "/tmp/fake-token.json"), \
+        with patch.object(app, "AGY_BIN", "/usr/local/bin/agy"), \
                 patch.object(app, "read_limits", side_effect=app.CollectionError("rate_limits_unavailable")), \
                 patch.object(app, "read_antigravity_limits", return_value=self.sample_summary()), \
                 patch.object(app.time, "time", return_value=self.start):
@@ -330,7 +336,7 @@ class AntigravityTest(unittest.TestCase):
 
         # Now Codex recovers while Antigravity fails; both providers' latest samples remain visible.
         import antigravity
-        with patch.object(app, "ANTIGRAVITY_TOKEN_PATH", "/tmp/fake-token.json"), \
+        with patch.object(app, "AGY_BIN", "/usr/local/bin/agy"), \
                 patch.object(app, "read_limits", return_value=codex_result), \
                 patch.object(app, "read_antigravity_limits",
                              side_effect=antigravity.AntigravityError("antigravity_quota_unavailable")), \
@@ -382,177 +388,109 @@ class AntigravityTest(unittest.TestCase):
         self.assertEqual(dash["windows"][0]["used_percent"], 15)
         self.assertTrue(dash["providers"]["codex"]["last_run"]["ok"])
 
+    def test_legacy_antigravity_account_migration(self):
+        import sqlite3
+        reset = self.start + self.week
 
-class AntigravityAuthTest(unittest.TestCase):
+        def seed(rows):
+            if self.db_path.exists():
+                self.db_path.unlink()
+            with app.database() as conn:
+                conn.executemany(
+                    """INSERT INTO samples (sampled_at, account_id, source_key, limit_id,
+                                            window_kind, duration_mins, resets_at, used_percent, provider)
+                       VALUES (?, ?, 'antigravity:gemini-weekly', 'gemini', 'week', 10080, ?, ?, 'antigravity')""",
+                    [(ts, acct, reset, pct) for ts, acct, pct in rows],
+                )
+            conn.close()
+            app.database().close()
+            chk = sqlite3.connect(self.db_path)
+            try:
+                return sorted(r[0] for r in chk.execute(
+                    "SELECT DISTINCT account_id FROM samples WHERE provider = 'antigravity'"
+                ))
+            finally:
+                chk.close()
+
+        # Single legacy account merges cleanly with non-colliding ag:default rows.
+        accounts = seed([(self.start, "ag:user-123", 12.0), (self.start + 300, "ag:default", 15.0),
+                         (self.start + 600, "ag:user-123", 18.0)])
+        self.assertEqual(accounts, ["ag:default"])
+        dash = app.dashboard()
+        self.assertEqual(len(dash["windows"][0]["samples"]), 3)
+        self.assertEqual(dash["windows"][0]["used_percent"], 18.0)
+
+        # Multiple legacy accounts and exact timestamp collisions are left untouched.
+        self.assertEqual(
+            seed([(self.start, "ag:user-1", 10.0), (self.start + 600, "ag:user-2", 20.0)]),
+            ["ag:user-1", "ag:user-2"],
+        )
+        self.assertEqual(
+            seed([(self.start, "ag:default", 10.0), (self.start, "ag:user-1", 12.0)]),
+            ["ag:default", "ag:user-1"],
+        )
+
+
+class AntigravityCliTest(unittest.TestCase):
     def setUp(self):
-        import antigravity
-        antigravity.clear_cache()
-        self.addCleanup(antigravity.clear_cache)
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.app_dir = Path(self.directory.name) / "antigravity-acp"
-        self.app_dir.mkdir()
-
-    def write_token(self, filename, payload):
-        import json
-        path = self.app_dir / filename
-        path.write_text(json.dumps(payload), encoding="utf-8")
-        return path
 
     def fake_agy(self, script_body):
         executable = Path(self.directory.name) / "agy"
-        executable.write_text(
-            "#!/usr/bin/env python3\nimport json, os, sys\n" + script_body,
-            encoding="utf-8",
-        )
+        executable.write_text("#!/usr/bin/env python3\nimport json, sys, time\n" + script_body, encoding="utf-8")
         executable.chmod(0o700)
         return executable
 
-    def test_legacy_acp_token_format_still_refreshes_via_oauth(self):
+    def test_read_limits_runs_agy_usage_json_and_parses_command_data(self):
         import antigravity
-        path = self.write_token("acp_token.json", {
-            "client_id": "cid",
-            "client_secret": "csec",
-            "refresh_token": "rtok",
-        })
-        calls = []
+        payload = {
+            "status": "SUCCESS",
+            "command": {"name": "usage", "data": {"groups": [{
+                "name": "Gemini Models",
+                "buckets": [
+                    {"id": "gemini-weekly", "window": "weekly",
+                     "remaining_fraction": 0.1352439671754837, "reset_time": "2026-12-08T15:56:10Z"},
+                    {"id": "gemini-5h", "window": "5h",
+                     "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"},
+                ],
+            }]}},
+        }
+        agy = self.fake_agy(f'assert sys.argv[1:] == ["usage", "--json"]\nprint(json.dumps({payload!r}))\n')
+        result = antigravity.read_limits(str(agy))
+        self.assertEqual(result["accountId"], "ag:default")
+        by_key = {row[2]: row for row in antigravity.parsed_samples(result, 1_800_000_000)}
+        self.assertEqual(set(by_key), {"antigravity:gemini-weekly", "antigravity:gemini-5h"})
+        self.assertAlmostEqual(by_key["antigravity:gemini-weekly"][9], 86.475603, places=4)
+        self.assertGreater(by_key["antigravity:gemini-weekly"][8], 0)
+        self.assertEqual((by_key["antigravity:gemini-5h"][8], by_key["antigravity:gemini-5h"][9]), (0, 0.0))
 
-        def fake_http(url, **kwargs):
-            calls.append(url)
-            if url == antigravity.DEFAULT_TOKEN_URI:
-                return {"access_token": "fresh-oauth", "expires_in": 3600}
-            if url == antigravity.USERINFO_URL:
-                return {"sub": "123"}
-            if url == antigravity.QUOTA_URL:
-                self.assertEqual(kwargs["headers"]["Authorization"], "Bearer fresh-oauth")
-                return {"groups": []}
-            raise AssertionError(url)
-
-        with patch.object(antigravity, "_http_json", side_effect=fake_http):
-            result = antigravity.read_limits(path)
-        self.assertEqual(result, {"accountId": "ag:123", "summary": {"groups": []}})
-        self.assertEqual(calls, [antigravity.DEFAULT_TOKEN_URI, antigravity.USERINFO_URL, antigravity.QUOTA_URL])
-
-    def test_agy_oauth_token_uses_unexpired_access_token_without_spawning_agy(self):
+    def test_read_limits_errors_and_timeout(self):
         import antigravity
-        from datetime import datetime, timedelta, timezone
-        future = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat().replace("+00:00", "Z")
-        path = self.write_token("antigravity-oauth-token", {
-            "auth_method": "oauth-personal",
-            "id_token_email": "user@example.com",
-            "token": {
-                "access_token": "live-tok",
-                "expires_in": 3599,
-                "expiry": future,
-                "refresh_token": "rtok",
-                "token_type": "Bearer",
-            },
-        })
+        with self.assertRaisesRegex(antigravity.AntigravityError, "^antigravity_unconfigured$"):
+            antigravity.read_limits("")
+        with self.assertRaisesRegex(antigravity.AntigravityError, "^antigravity_unavailable$"):
+            antigravity.read_limits("/nonexistent/agy")
 
-        def fake_http(url, **kwargs):
-            if url == antigravity.USERINFO_URL:
-                return {"sub": "456"}
-            if url == antigravity.QUOTA_URL:
-                self.assertEqual(kwargs["headers"]["Authorization"], "Bearer live-tok")
-                return {"groups": []}
-            raise AssertionError(url)
+        cases = [
+            ('print("Please sign in. secret-detail", file=sys.stderr)\nsys.exit(1)\n', "antigravity_auth_required"),
+            ('print("internal failure", file=sys.stderr)\nsys.exit(2)\n', "antigravity_quota_unavailable"),
+            ('print("not-json")\n', "antigravity_quota_unavailable"),
+            ('print(json.dumps({"status": "ERROR", "command": {"name": "usage", "data": {}}}))\n',
+             "antigravity_quota_unavailable"),
+        ]
+        for script, expected in cases:
+            with self.subTest(expected=expected):
+                with self.assertRaisesRegex(antigravity.AntigravityError, f"^{expected}$"):
+                    antigravity.read_limits(str(self.fake_agy(script)))
 
-        with patch.object(antigravity, "_refresh_via_agy", side_effect=AssertionError("should not spawn")), \
-                patch.object(antigravity, "_http_json", side_effect=fake_http):
-            result = antigravity.read_limits(path)
-        self.assertEqual(result["accountId"], "ag:456")
+        with patch.object(antigravity, "AGY_TIMEOUT", 0.1):
+            with self.assertRaisesRegex(antigravity.AntigravityError, "^antigravity_timeout$"):
+                antigravity.read_limits(str(self.fake_agy("time.sleep(5)\n")))
 
-    def test_agy_oauth_token_refreshes_expired_token_via_native_acp(self):
+    def test_parse_reset_time_handles_epoch_zero_and_go_fractional_seconds(self):
         import antigravity
-        from datetime import datetime, timedelta, timezone
-        past = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
-        future = (datetime.now(timezone.utc) + timedelta(minutes=50)).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
-        path = self.write_token("antigravity-oauth-token", {
-            "auth_method": "oauth-personal",
-            "id_token_email": "user@example.com",
-            "token": {
-                "access_token": "stale-tok",
-                "expiry": past,
-                "refresh_token": "rtok",
-                "token_type": "Bearer",
-            },
-        })
-        agy = self.fake_agy(f'''
-assert sys.argv[1:] == ["acp", "--gemini-dir", ".", "--app-data-dir", "antigravity-acp", "--stdio"]
-assert os.environ["HOME"] == {str(self.app_dir.parent)!r}
-req1 = json.loads(sys.stdin.readline())
-assert req1["method"] == "initialize"
-print(json.dumps({{"jsonrpc": "2.0", "id": req1["id"], "result": {{}}}}), flush=True)
-req2 = json.loads(sys.stdin.readline())
-assert req2["method"] == "session/list"
-token_file = os.path.join(os.environ["HOME"], "antigravity-acp", "antigravity-oauth-token")
-with open(token_file, "w", encoding="utf-8") as fh:
-    json.dump({{"auth_method": "oauth-personal", "token": {{"access_token": "renewed-tok", "expiry": {future!r}, "refresh_token": "rtok"}}}}, fh)
-print(json.dumps({{"jsonrpc": "2.0", "id": req2["id"], "result": {{"sessions": []}}}}), flush=True)
-''')
-
-        def fake_http(url, **kwargs):
-            if url == antigravity.USERINFO_URL:
-                return {"sub": "789"}
-            if url == antigravity.QUOTA_URL:
-                self.assertEqual(kwargs["headers"]["Authorization"], "Bearer renewed-tok")
-                return {"groups": []}
-            raise AssertionError(url)
-
-        with patch.object(antigravity, "AGY_BIN", str(agy)), \
-                patch.object(antigravity, "_http_json", side_effect=fake_http):
-            result = antigravity.read_limits(path)
-        self.assertEqual(result["accountId"], "ag:789")
-
-    def test_agy_oauth_token_retries_once_on_401_and_fails_cleanly_without_agy(self):
-        import antigravity
-        from datetime import datetime, timedelta, timezone
-        future = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat().replace("+00:00", "Z")
-        path = self.write_token("antigravity-oauth-token", {
-            "auth_method": "oauth-personal",
-            "token": {"access_token": "revoked-tok", "expiry": future, "refresh_token": "rtok"},
-        })
-        agy = self.fake_agy(f'''
-req1 = json.loads(sys.stdin.readline())
-print(json.dumps({{"jsonrpc": "2.0", "id": req1["id"], "result": {{}}}}), flush=True)
-req2 = json.loads(sys.stdin.readline())
-token_file = os.path.join(os.environ["HOME"], "antigravity-acp", "antigravity-oauth-token")
-with open(token_file, "w", encoding="utf-8") as fh:
-    json.dump({{"auth_method": "oauth-personal", "token": {{"access_token": "fresh-after-401", "expiry": {future!r}, "refresh_token": "rtok"}}}}, fh)
-print(json.dumps({{"jsonrpc": "2.0", "id": req2["id"], "result": {{"sessions": []}}}}), flush=True)
-''')
-        quota_tokens = []
-
-        def fake_http(url, **kwargs):
-            if url == antigravity.USERINFO_URL:
-                return {"sub": "999"}
-            if url == antigravity.QUOTA_URL:
-                auth = kwargs["headers"]["Authorization"]
-                quota_tokens.append(auth)
-                if auth == "Bearer revoked-tok":
-                    raise antigravity.AntigravityError("antigravity_quota_unavailable:401")
-                return {"groups": []}
-            raise AssertionError(url)
-
-        with patch.object(antigravity, "AGY_BIN", str(agy)), \
-                patch.object(antigravity, "_http_json", side_effect=fake_http):
-            result = antigravity.read_limits(path)
-        self.assertEqual(result["accountId"], "ag:999")
-        self.assertEqual(quota_tokens, ["Bearer revoked-tok", "Bearer fresh-after-401"])
-
-        # Missing agy binary on expired token fails cleanly with a token error code.
-        antigravity.clear_cache()
-        past = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
-        self.write_token("antigravity-oauth-token", {
-            "auth_method": "oauth-personal",
-            "token": {"access_token": "stale", "expiry": past, "refresh_token": "rtok"},
-        })
-        with patch.object(antigravity, "AGY_BIN", "/nonexistent/agy"):
-            with self.assertRaisesRegex(antigravity.AntigravityError, "^antigravity_token_refresh_failed$"):
-                antigravity.read_limits(path)
-
-    def test_parse_reset_time_handles_go_fractional_seconds(self):
-        import antigravity
+        self.assertEqual(antigravity.parse_reset_time("1970-01-01T00:00:00Z"), 0)
         self.assertGreater(antigravity.parse_reset_time("2026-11-22T21:47:12.12345Z"), 0)
         self.assertGreater(antigravity.parse_reset_time("2026-11-22T21:47:12.123456789+01:00"), 0)
 

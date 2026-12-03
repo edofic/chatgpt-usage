@@ -1355,7 +1355,7 @@
           seg.classList.add('error');
           const hint = item.key === 'codex' && run.status === 'rate_limits_unavailable'
             ? ' (try Refresh or codex login)'
-            : (item.key === 'antigravity' && run.status.includes('token') ? ' (check Antigravity login)' : '');
+            : (item.key === 'antigravity' && (run.status.includes('token') || run.status.includes('auth')) ? ' (check Antigravity login)' : '');
           seg.innerHTML = `<i class="sdot err"></i><span>${escapeHtml(item.name)} failed (${escapeHtml(run.status)}) at ${escapeHtml(dateTime(run.checked_at))}${escapeHtml(hint)}</span>`;
         } else {
           anyRun = true;

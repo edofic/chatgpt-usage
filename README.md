@@ -63,6 +63,7 @@ The standalone server binds only to loopback and has no built-in authentication.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `CODEX_BIN` | `codex` | Codex executable name or absolute path. |
+| `AGY_BIN` | unset | Optional Antigravity CLI executable (`agy` v1.5.22+ with `agy usage --json`); when unset, only Codex limits are collected. |
 | `DATABASE_PATH` | `data/usage.sqlite` beside `app.py` | SQLite history database; its parent directory is created automatically. |
 | `PORT` | `8000` | Local HTTP port; mini-cloud supplies its assigned port. |
 
