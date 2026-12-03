@@ -1348,7 +1348,11 @@
         const run = item.info.last_run;
         const seg = document.createElement('span');
         seg.className = 'status-seg';
-        if (!run) {
+        if (!item.info.configured) {
+          if (run) anyRun = true;
+          const suffix = run ? ` · last checked ${dateTime(run.checked_at)}` : '';
+          seg.innerHTML = `<i class="sdot muted"></i><span>${escapeHtml(item.name)} · not configured${escapeHtml(suffix)}</span>`;
+        } else if (!run) {
           seg.innerHTML = `<i class="sdot muted"></i><span>${escapeHtml(item.name)} · awaiting first sample</span>`;
         } else if (!run.ok) {
           anyRun = true;
