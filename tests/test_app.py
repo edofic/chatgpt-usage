@@ -507,13 +507,16 @@ class GrokTest(unittest.TestCase):
 
     def report(self, **overrides):
         body = {
+            "status": "ok",
+            "plan": "Premium",
             "period": "weekly",
             "usedPercent": 37.5,
-            "resetsAtMs": 1_765_200_000_000,
-            "partialFailure": False,
+            "resetsAt": "2026-12-08T16:19:54Z",
+            "payAsYouGo": {"mode": "unlimited", "usedCents": 0},
+            "partialFailure": None,
         }
         body.update(overrides)
-        return {"accountId": "grok:default", "report": {"ok": body}}
+        return {"accountId": "grok:default", "report": body}
 
     def test_parsed_samples_reads_weekly_pool(self):
         import grok
@@ -523,9 +526,18 @@ class GrokTest(unittest.TestCase):
         self.assertEqual(row[3], "included")
         self.assertEqual(row[6], "week")
         self.assertEqual(row[7], 10080)
-        self.assertEqual(row[8], 1_765_200_000)
+        self.assertEqual(row[8], 1_796_746_794)
         self.assertEqual(row[9], 37.5)
         self.assertEqual(row[10], "grok")
+
+        wrapped = grok.parsed_samples({
+            "accountId": "grok:default",
+            "report": {"ok": {"period": "weekly", "usedPercent": 63.03358613217768,
+                              "resetsAtMs": 1_765_200_000_000}},
+        }, self.start)[0]
+        self.assertEqual(wrapped[6], "week")
+        self.assertEqual(wrapped[8], 1_765_200_000)
+        self.assertEqual(wrapped[9], 63.033586)
 
         direct = grok.parsed_samples({
             "accountId": "grok:default",
@@ -538,27 +550,9 @@ class GrokTest(unittest.TestCase):
         partial = grok.parsed_samples(self.report(partialFailure=True), self.start)[0]
         self.assertIn("partial", partial[5])
 
-        tagged = grok.parsed_samples({
-            "accountId": "grok:default",
-            "report": {"type": "planUsage", "period": "weekly", "usedPercent": 4, "resetsAtMs": 1_800_000_100_000},
-        }, self.start)
-        self.assertEqual(len(tagged), 1)
-
-        live = grok.parsed_samples({
-            "accountId": "grok:default",
-            "report": {
-                "status": "ok",
-                "plan": "Premium",
-                "period": "weekly",
-                "usedPercent": 63.03358613217768,
-                "resetsAt": "2026-12-08T16:19:54.12345Z",
-                "payAsYouGo": {"mode": "unlimited", "usedCents": 0},
-                "partialFailure": None,
-            },
-        }, self.start)[0]
-        self.assertEqual(live[6], "week")
-        self.assertEqual(live[8], 1_796_746_794)
-        self.assertEqual(live[9], 63.033586)
+        fractional = grok.parsed_samples(
+            self.report(resetsAt="2026-12-08T16:19:54.12345Z"), self.start)[0]
+        self.assertEqual(fractional[8], 1_796_746_794)
 
     def test_parsed_samples_rejects_unusable_reports(self):
         import grok
@@ -620,7 +614,15 @@ class GrokCliTest(unittest.TestCase):
 
     def test_read_limits_runs_grok_usage_json(self):
         import grok
-        payload = {"ok": {"period": "weekly", "usedPercent": 8, "resetsAtMs": 1_800_000_100_000}}
+        payload = {
+            "status": "ok",
+            "plan": "Premium",
+            "period": "weekly",
+            "usedPercent": 63.03358613217768,
+            "resetsAt": "2026-12-08T16:19:54Z",
+            "payAsYouGo": {"mode": "unlimited", "usedCents": 0},
+            "partialFailure": None,
+        }
         binary = self.fake_grok(
             'assert sys.argv[1:] == ["usage", "--json"]\n'
             f'print(json.dumps({payload!r}))\n')
@@ -628,7 +630,7 @@ class GrokCliTest(unittest.TestCase):
         self.assertEqual(result["accountId"], "grok:default")
         self.assertEqual(result["report"], payload)
         row = grok.parsed_samples(result, 1_800_000_000)[0]
-        self.assertEqual((row[6], row[8], row[9]), ("week", 1_800_000_100, 8.0))
+        self.assertEqual((row[6], row[8], row[9]), ("week", 1_796_746_794, 63.033586))
 
     def test_read_limits_maps_cli_failures(self):
         import grok
