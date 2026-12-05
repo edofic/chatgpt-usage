@@ -515,7 +515,7 @@ class GrokTest(unittest.TestCase):
         body.update(overrides)
         return {"accountId": "grok:default", "report": {"ok": body}}
 
-    def test_parsed_samples_reads_weekly_pool_and_monthly_period(self):
+    def test_parsed_samples_reads_weekly_pool(self):
         import grok
         row = grok.parsed_samples(self.report(), self.start)[0]
         self.assertEqual(row[1], "grok:default")
@@ -529,10 +529,10 @@ class GrokTest(unittest.TestCase):
 
         direct = grok.parsed_samples({
             "accountId": "grok:default",
-            "report": {"planUsage": {"period": "monthly", "usedPercent": 12, "resetsAt": 1_800_000_100}},
+            "report": {"planUsage": {"period": "week", "usedPercent": 12, "resetsAt": 1_800_000_100}},
         }, self.start)[0]
-        self.assertEqual(direct[6], "month")
-        self.assertEqual(direct[7], 30 * 24 * 60)
+        self.assertEqual(direct[6], "week")
+        self.assertEqual(direct[7], 10080)
         self.assertEqual(direct[8], 1_800_000_100)
 
         partial = grok.parsed_samples(self.report(partialFailure=True), self.start)[0]

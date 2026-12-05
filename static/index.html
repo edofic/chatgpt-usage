@@ -1016,13 +1016,7 @@
       const entries = [];
       if (codexWin) entries.push({ key: 'codex', label: 'Codex', win: codexWin, color: 'var(--accent)', swatch: '' });
       if (agWin) entries.push({ key: 'ag', label: 'Gemini', win: agWin, color: 'var(--accent-2)', swatch: 'ag' });
-      if (grokWin) entries.push({
-        key: 'grok',
-        label: grokWin.window_kind === 'month' ? 'Grok month' : 'Grok',
-        win: grokWin,
-        color: 'var(--warning)',
-        swatch: 'grok',
-      });
+      if (grokWin) entries.push({ key: 'grok', label: 'Grok', win: grokWin, color: 'var(--warning)', swatch: 'grok' });
       if (!entries.length) return null;
 
       const multi = entries.length > 1;
@@ -1030,15 +1024,12 @@
       if (!entries.some(entry => entry.key === mode)) mode = 'both';
       if (!multi) cardModes[kind] = mode;
 
-      const cardTitle = fiveHour
-        ? '5-hour allowance'
-        : (!multi && entries[0].win.window_kind === 'month' ? 'Monthly allowance' : 'Weekly allowance');
       const article = document.createElement('article');
       article.className = 'panel';
       article.innerHTML = `
         <div class="card-head">
           <div class="card-title-group">
-            <h1>${cardTitle}</h1>
+            <h1>${fiveHour ? '5-hour allowance' : 'Weekly allowance'}</h1>
             <span class="card-sub">remaining · tick marks even pace</span>
           </div>
           ${multi ? `<div class="seg" role="tablist" aria-label="${fiveHour ? '5-hour' : 'Weekly'} chart series">
@@ -1106,7 +1097,7 @@
           const opt = document.createElement('option');
           opt.value = String(cycle);
           opt.textContent = cycle === win.resets_at
-            ? (win.window_kind === '5h' ? 'Current 5h' : (win.window_kind === 'month' ? 'Current month' : 'Current week'))
+            ? (fiveHour ? 'Current 5h' : 'Current week')
             : `Reset ${dateTime(cycle)}`;
           select.append(opt);
         }
@@ -1418,8 +1409,7 @@
       const agWeek = allWindows.find(w => w.provider === 'antigravity' && w.limit_id === 'gemini' && w.window_kind === 'week');
       const agFive = allWindows.find(w => w.provider === 'antigravity' && w.limit_id === 'gemini' && w.window_kind === '5h');
       const extraAg = allWindows.filter(w => w.provider === 'antigravity' && w.limit_id !== 'gemini');
-      const grokPool = allWindows.find(w => w.provider === 'grok' && w.window_kind === 'week')
-        || allWindows.find(w => w.provider === 'grok' && w.window_kind === 'month');
+      const grokPool = allWindows.find(w => w.provider === 'grok' && w.window_kind === 'week');
       const grokLink = document.getElementById('grok-link');
       if (grokLink) {
         grokLink.hidden = !(data.providers?.grok?.configured || grokPool);

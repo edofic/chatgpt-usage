@@ -14,8 +14,6 @@ GROK_TIMEOUT = 25
 WINDOWS = {
     "weekly": ("week", 10080),
     "week": ("week", 10080),
-    "monthly": ("month", 30 * 24 * 60),
-    "month": ("month", 30 * 24 * 60),
 }
 AUTH_MARKERS = ("not signed in", "not logged in", "sign in", "to authenticate")
 UNAVAILABLE_MARKERS = (
@@ -169,7 +167,7 @@ def parsed_samples(result, sampled_at):
         resets_at = _epoch_seconds(body.get("resetsAt"))
     if resets_at == 0:
         raise GrokError("grok_quota_unavailable")
-    limit_name = "Weekly pool" if window_kind == "week" else "Monthly pool"
+    limit_name = "Weekly pool"
     description = "Included Grok subscription pool"
     if body.get("partialFailure") is True:
         description += ". The CLI marked this reading as partial."

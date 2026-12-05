@@ -387,7 +387,7 @@ def dashboard():
                 SELECT source_key, MAX(id) AS latest_id FROM samples
                 WHERE provider = ? AND account_id = ? GROUP BY source_key
             ) latest ON latest.latest_id = s.id
-            WHERE s.window_kind IN ('5h', 'week', 'month')
+            WHERE s.window_kind IN ('5h', 'week')
             ORDER BY CASE s.limit_id
                          WHEN 'codex' THEN 0
                          WHEN 'gemini' THEN 0
