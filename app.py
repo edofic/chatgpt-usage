@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Collect Codex plan limits and serve a small read-only dashboard."""
+"""Collect Codex, Antigravity, and Grok plan limits and serve a read-only dashboard."""
 
 import antigravity
+import grok
 import fcntl
 import json
 import math
@@ -21,9 +22,10 @@ ROOT = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("DATABASE_PATH", ROOT / "data" / "usage.sqlite"))
 CODEX_BIN = os.environ.get("CODEX_BIN", "codex")
 AGY_BIN = os.environ.get("AGY_BIN", "").strip()
+GROK_BIN = os.environ.get("GROK_BIN", "").strip()
 KINDS = {300: "5h", 10080: "week"}
 RESET_TOLERANCE = 60  # Reported reset timestamps can vary by a few seconds.
-PROVIDERS = ("codex", "antigravity")
+PROVIDERS = ("codex", "antigravity", "grok")
 
 
 class CollectionError(Exception):
@@ -194,6 +196,12 @@ def read_antigravity_limits():
     return antigravity.read_limits(AGY_BIN)
 
 
+def read_grok_limits():
+    if not GROK_BIN:
+        raise CollectionError("grok_unconfigured")
+    return grok.read_limits(GROK_BIN)
+
+
 def parsed_samples(result, sampled_at):
     account_id = result.get("accountId")
     if not isinstance(account_id, str) or not account_id:
@@ -249,7 +257,7 @@ def _collect_provider(connection, provider, now, min_age, fetcher):
             return 0
     try:
         rows = fetcher(now)
-    except (CollectionError, antigravity.AntigravityError) as exc:
+    except (CollectionError, antigravity.AntigravityError, grok.GrokError) as exc:
         connection.execute("""INSERT INTO collection_runs
             (checked_at, ok, status, provider) VALUES (?, 0, ?, ?)""",
                            (now, str(exc), provider))
@@ -283,6 +291,12 @@ def collect_locked(min_age):
                 lambda at: antigravity.parsed_samples(read_antigravity_limits(), at),
             )
             exit_code = max(exit_code, ag_exit)
+        if GROK_BIN:
+            grok_exit = _collect_provider(
+                connection, "grok", now, min_age,
+                lambda at: grok.parsed_samples(read_grok_limits(), at),
+            )
+            exit_code = max(exit_code, grok_exit)
         return exit_code
     finally:
         connection.close()
@@ -361,7 +375,8 @@ def dashboard():
         for provider in PROVIDERS:
             provider_runs[provider] = row_dict(connection.execute("""SELECT checked_at, ok, status, sample_count
                 FROM collection_runs WHERE provider = ? ORDER BY id DESC LIMIT 1""", (provider,)).fetchone())
-        run = provider_runs["codex"] or provider_runs["antigravity"]
+        run = (provider_runs["codex"] or provider_runs["antigravity"]
+               or provider_runs["grok"])
         windows = []
         for provider in PROVIDERS:
             account = connection.execute("""SELECT account_id FROM samples
@@ -372,7 +387,7 @@ def dashboard():
                 SELECT source_key, MAX(id) AS latest_id FROM samples
                 WHERE provider = ? AND account_id = ? GROUP BY source_key
             ) latest ON latest.latest_id = s.id
-            WHERE s.window_kind IN ('5h', 'week')
+            WHERE s.window_kind IN ('5h', 'week', 'month')
             ORDER BY CASE s.limit_id
                          WHEN 'codex' THEN 0
                          WHEN 'gemini' THEN 0
@@ -402,6 +417,8 @@ def dashboard():
                 "codex": {"configured": True, "last_run": provider_runs["codex"]},
                 "antigravity": {"configured": bool(AGY_BIN),
                                 "last_run": provider_runs["antigravity"]},
+                "grok": {"configured": bool(GROK_BIN),
+                         "last_run": provider_runs["grok"]},
             },
             "server_time": int(time.time()),
             "windows": windows,

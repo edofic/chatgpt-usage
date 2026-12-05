@@ -63,7 +63,8 @@ The standalone server binds only to loopback and has no built-in authentication.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `CODEX_BIN` | `codex` | Codex executable name or absolute path. |
-| `AGY_BIN` | unset | Optional Antigravity CLI executable (`agy` v1.5.22+ with `agy usage --json`); when unset, only Codex limits are collected. |
+| `AGY_BIN` | unset | Optional Antigravity CLI executable (`agy` v1.5.22+ with `agy usage --json`). When unset, Antigravity limits are not collected. |
+| `GROK_BIN` | unset | Optional Grok CLI executable (`grok usage --json` on Grok 2.0.9+). Sign in with `grok login` as the same OS user that runs the collector. When unset, Grok limits are not collected. |
 | `DATABASE_PATH` | `data/usage.sqlite` beside `app.py` | SQLite history database; its parent directory is created automatically. |
 | `PORT` | `8000` | Local HTTP port; mini-cloud supplies its assigned port. |
 
@@ -87,6 +88,8 @@ Open <http://127.0.0.1:8000>. The demo creates a temporary database with a curre
 ## Data and limits
 
 The collector calls [`account/rateLimits/read`](https://learn.chatgpt.com/docs/app-server). This dashboard shows Codex allowance reported by that endpoint; it does not track every ChatGPT message limit. The web view shows weekly and five-hour windows when reported, each with its own history selector. Windows are identified by their reported duration, since a plan change can move the weekly allowance between the primary and secondary slots. Other reported durations are retained by the collector.
+
+When `GROK_BIN` is set, collection also runs `grok usage --json` and charts the included subscription pool: a weekly window, or a monthly window on a legacy plan. That pool is the allowance shared by the Grok subscription, including Grok Build and Cursor on The X Subscription. Prepaid credit and API-key spend are separate meters and are not charted. The command needs `grok login` for the collector user. A signed-out CLI, a team-managed limit, or a CLI that cannot report plan usage leaves the previous Grok samples in place and records a status on the dashboard.
 
 If a refresh fails with `rate_limits_unavailable`, previous samples remain visible. Try Refresh again; a failure just after changing plans may be temporary. If failures persist, run `codex login` as the user running the collector, then refresh the dashboard.
 

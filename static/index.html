@@ -617,15 +617,18 @@
     .prov-row.clickable:hover { border-color:var(--line); background:var(--panel); }
     .prov-row.selected-codex { border-color:var(--accent); background:var(--panel); }
     .prov-row.selected-ag { border-color:var(--accent-2); background:var(--panel); }
+    .prov-row.selected-grok { border-color:var(--warning); background:var(--panel); }
     .prov-label { display:inline-flex; align-items:center; gap:7px; font:700 11.5px/1 var(--mono); letter-spacing:.05em; text-transform:uppercase; color:var(--strong); white-space:nowrap; }
     .pdot { width:7px; height:7px; border-radius:50%; display:inline-block; flex-shrink:0; background:var(--accent); }
     .pdot.ag { background:var(--accent-2); }
+    .pdot.grok { background:var(--warning); }
     .prov-pct { font:700 16px/1 var(--mono); font-variant-numeric:tabular-nums; color:var(--strong); text-align:right; }
 
     /* Slim bar + vertical pace notch */
     .bar-track { position:relative; height:7px; background:var(--field); border-radius:3.5px; }
     .bar-fill { position:absolute; inset:0 auto 0 0; border-radius:3.5px; background:var(--accent); }
     .bar-fill.ag { background:var(--accent-2); }
+    .bar-fill.grok { background:var(--warning); }
     .bar-fill.warn { background:var(--warning); }
     .bar-fill.idle { background:var(--muted); opacity:.45; }
     .pace-notch {
@@ -644,6 +647,7 @@
     .prov-right b { color:var(--strong); font-weight:600; }
     .delta { font:600 10px/1 var(--mono); padding:2.5px 5.5px; border-radius:3px; background:var(--accent-soft); color:var(--accent-ink); }
     .delta.ag { background:var(--accent-2-soft); color:var(--accent-2-ink); }
+    .delta.grok { background:color-mix(in srgb, var(--warning) 16%, var(--card)); color:var(--warning); }
     .delta.neutral { background:var(--card); color:var(--muted); border:1px solid color-mix(in srgb, var(--soft-line) 75%, transparent); }
     .delta.warn { background:color-mix(in srgb, var(--warning) 16%, var(--card)); color:var(--warning); }
 
@@ -658,6 +662,7 @@
     .legend span { display:inline-flex; align-items:center; gap:5px; }
     .swatch { width:14px; height:2.5px; background:var(--accent); display:inline-block; }
     .swatch.ag { background:var(--accent-2); }
+    .swatch.grok { background:var(--warning); }
     .swatch.guide { background:var(--muted); opacity:.6; }
     .swatch-notch { width:2.5px; height:10px; border-radius:1px; background:var(--strong); display:inline-block; }
 
@@ -794,6 +799,7 @@
       <a id="compare-plans" class="compare-link" href="#rightsizing" aria-controls="rightsizing" aria-expanded="false">Compare plans</a>
       <div class="actions">
         <a class="usage-link" href="https://chatgpt.com/codex/cloud/settings/analytics#usage" target="_blank" rel="noopener noreferrer" aria-label="Open ChatGPT Codex usage and resets">Codex ↗</a>
+        <a id="grok-link" class="usage-link" href="https://grok.com/dashboard/usage" target="_blank" rel="noopener noreferrer" aria-label="Open Grok usage and reset" hidden>Grok ↗</a>
         <button type="button" class="refresh" id="refresh" aria-label="Refresh usage" title="Refresh usage">↻</button>
         <label class="theme-picker"><span>Theme</span><select data-theme-picker aria-label="Color theme"></select></label>
       </div>
@@ -804,12 +810,12 @@
     <div id="status" class="statusbar">Loading usage data…</div>
     <details class="explain">
       <summary>About these charts</summary>
-      <p>Each compact bar shows remaining allowance; the vertical tick marks where an even pace would be right now. In <strong>Both</strong> view, burndown lines share a normalized window-elapsed axis (0% start to 100% reset) so Codex and Antigravity Gemini can be compared directly against the dashed even-pace guide. Click a provider row or toggle to inspect wall-clock timestamps and past windows. Samples are taken every 10 minutes; short bursts between samples may be missed.</p>
+      <p>Each compact bar shows remaining allowance; the vertical tick marks where an even pace would be right now. In the combined view, burndown lines share a normalized window-elapsed axis (0% start to 100% reset) so Codex, Antigravity Gemini, and the Grok subscription pool can be compared directly against the dashed even-pace guide. Click a provider row or toggle to inspect wall-clock timestamps and past windows. Samples are taken every 10 minutes; short bursts between samples may be missed.</p>
     </details>
     <section id="rightsizing" class="panel rightsizing" aria-label="Compare subscription plans" tabindex="-1" hidden></section>
   </main>
   <footer class="wrap footer">
-    <span>Private, local history · Codex &amp; Antigravity</span>
+    <span>Private, local history · Codex, Antigravity &amp; Grok</span>
     <span>Times shown in your browser’s time zone</span>
   </footer>
   <script>
@@ -878,7 +884,9 @@
     }
 
     function providerColor(provider) {
-      return provider === 'antigravity' ? 'var(--accent-2)' : 'var(--accent)';
+      if (provider === 'antigravity') return 'var(--accent-2)';
+      if (provider === 'grok') return 'var(--warning)';
+      return 'var(--accent)';
     }
 
     function chartWallClock(win, reset, samples, color) {
@@ -972,15 +980,15 @@
       const { key, label, win } = entry;
       const p = paceInfo(win);
       const remaining = Math.max(0, Math.min(100, 100 - win.used_percent));
-      const isAg = key === 'ag';
+      const toneClass = key === 'ag' ? 'ag' : (key === 'grok' ? 'grok' : '');
       const el = document.createElement(clickable ? 'button' : 'div');
       if (clickable) el.type = 'button';
       el.className = 'prov-row' + (clickable ? ' clickable' : '');
       const resetShort = win.idle || !win.resets_at
         ? 'Unused'
         : `<b>${escapeHtml(duration(win.resets_at - Date.now() / 1000))}</b> · ${escapeHtml(win.window_kind === '5h' ? shortTime(win.resets_at) : shortDate(win.resets_at))}`;
-      const deltaClass = p.tone === 'warn' ? 'warn' : (p.tone === 'neutral' ? 'neutral' : (isAg ? 'ag' : ''));
-      const fillClass = win.idle ? 'idle' : (isAg ? 'ag' : '');
+      const deltaClass = p.tone === 'warn' ? 'warn' : (p.tone === 'neutral' ? 'neutral' : toneClass);
+      const fillClass = win.idle ? 'idle' : toneClass;
       const notchHtml = p.active && p.ideal !== null
         ? `<span class="pace-notch" style="left:${p.ideal.toFixed(2)}%"></span>`
         : '';
@@ -990,7 +998,7 @@
       if (win.limit_description) tipParts.push(win.limit_description);
       el.title = tipParts.join(' · ');
       el.innerHTML = `
-        <span class="prov-label"><i class="pdot${isAg ? ' ag' : ''}"></i>${escapeHtml(label)}</span>
+        <span class="prov-label"><i class="pdot${toneClass ? ' ' + toneClass : ''}"></i>${escapeHtml(label)}</span>
         <span class="prov-pct">${percentInt(remaining)}</span>
         <span class="bar-track">
           <span class="bar-fill ${fillClass}" style="width:${remaining.toFixed(2)}%"></span>
@@ -1003,29 +1011,39 @@
       return el;
     }
 
-    function windowCard(kind, codexWin, agWin) {
+    function windowCard(kind, codexWin, agWin, grokWin) {
       const fiveHour = kind === '5h';
       const entries = [];
-      if (codexWin) entries.push({ key: 'codex', label: 'Codex', win: codexWin, color: 'var(--accent)' });
-      if (agWin) entries.push({ key: 'ag', label: 'Gemini', win: agWin, color: 'var(--accent-2)' });
+      if (codexWin) entries.push({ key: 'codex', label: 'Codex', win: codexWin, color: 'var(--accent)', swatch: '' });
+      if (agWin) entries.push({ key: 'ag', label: 'Gemini', win: agWin, color: 'var(--accent-2)', swatch: 'ag' });
+      if (grokWin) entries.push({
+        key: 'grok',
+        label: grokWin.window_kind === 'month' ? 'Grok month' : 'Grok',
+        win: grokWin,
+        color: 'var(--warning)',
+        swatch: 'grok',
+      });
       if (!entries.length) return null;
 
-      const hasBoth = entries.length === 2;
-      let mode = hasBoth ? (cardModes[kind] || 'both') : entries[0].key;
-      if (!hasBoth) cardModes[kind] = mode;
+      const multi = entries.length > 1;
+      let mode = multi ? (cardModes[kind] || 'both') : entries[0].key;
+      if (!entries.some(entry => entry.key === mode)) mode = 'both';
+      if (!multi) cardModes[kind] = mode;
 
+      const cardTitle = fiveHour
+        ? '5-hour allowance'
+        : (!multi && entries[0].win.window_kind === 'month' ? 'Monthly allowance' : 'Weekly allowance');
       const article = document.createElement('article');
       article.className = 'panel';
       article.innerHTML = `
         <div class="card-head">
           <div class="card-title-group">
-            <h1>${fiveHour ? '5-hour allowance' : 'Weekly allowance'}</h1>
+            <h1>${cardTitle}</h1>
             <span class="card-sub">remaining · tick marks even pace</span>
           </div>
-          ${hasBoth ? `<div class="seg" role="tablist" aria-label="${fiveHour ? '5-hour' : 'Weekly'} chart series">
-            <button type="button" data-mode="both">Both</button>
-            <button type="button" data-mode="codex">Codex</button>
-            <button type="button" data-mode="ag">Gemini</button>
+          ${multi ? `<div class="seg" role="tablist" aria-label="${fiveHour ? '5-hour' : 'Weekly'} chart series">
+            <button type="button" data-mode="both">${entries.length > 2 ? 'All' : 'Both'}</button>
+            ${entries.map(entry => `<button type="button" data-mode="${entry.key}">${escapeHtml(entry.label)}</button>`).join('')}
           </div>` : ''}
         </div>
         <div class="prov-rows"></div>
@@ -1042,9 +1060,9 @@
       const rowsWrap = article.querySelector('.prov-rows');
       const rowMap = {};
       for (const entry of entries) {
-        const rowEl = buildProviderRow(entry, hasBoth);
+        const rowEl = buildProviderRow(entry, multi);
         rowMap[entry.key] = rowEl;
-        if (hasBoth) {
+        if (multi) {
           rowEl.addEventListener('click', () => setMode(mode === entry.key ? 'both' : entry.key));
         }
         rowsWrap.append(rowEl);
@@ -1088,7 +1106,7 @@
           const opt = document.createElement('option');
           opt.value = String(cycle);
           opt.textContent = cycle === win.resets_at
-            ? (fiveHour ? 'Current 5h' : 'Current week')
+            ? (win.window_kind === '5h' ? 'Current 5h' : (win.window_kind === 'month' ? 'Current month' : 'Current week'))
             : `Reset ${dateTime(cycle)}`;
           select.append(opt);
         }
@@ -1109,14 +1127,16 @@
         mode = nextMode;
         cardModes[kind] = nextMode;
         article.querySelectorAll('[data-mode]').forEach(btn => btn.classList.toggle('active', btn.dataset.mode === nextMode));
-        if (rowMap.codex) rowMap.codex.classList.toggle('selected-codex', hasBoth && nextMode === 'codex');
-        if (rowMap.ag) rowMap.ag.classList.toggle('selected-ag', hasBoth && nextMode === 'ag');
+        if (rowMap.codex) rowMap.codex.classList.toggle('selected-codex', multi && nextMode === 'codex');
+        if (rowMap.ag) rowMap.ag.classList.toggle('selected-ag', multi && nextMode === 'ag');
+        if (rowMap.grok) rowMap.grok.classList.toggle('selected-grok', multi && nextMode === 'grok');
 
         if (nextMode === 'both') {
           renderSeq++;
           select.hidden = true;
           chartEl.innerHTML = chartOverlay(kind, entries);
-          legendEl.innerHTML = '<span><i class="swatch"></i> Codex</span><span><i class="swatch ag"></i> Gemini</span><span><i class="swatch guide"></i> Even pace</span><span><i class="swatch-notch"></i> Pace notch</span>';
+          legendEl.innerHTML = entries.map(entry => `<span><i class="swatch${entry.swatch ? ' ' + entry.swatch : ''}"></i> ${escapeHtml(entry.label)}</span>`).join('')
+            + '<span><i class="swatch guide"></i> Even pace</span><span><i class="swatch-notch"></i> Pace notch</span>';
           detailEl.textContent = 'Click a row for wall-clock history';
           return;
         }
@@ -1125,7 +1145,7 @@
         const rem = Math.max(0, Math.min(100, 100 - entry.win.used_percent));
         populateSelect(entry);
         renderSingleChart(entry);
-        legendEl.innerHTML = `<span><i class="swatch${entry.key === 'ag' ? ' ag' : ''}"></i> ${escapeHtml(entry.label)}</span><span><i class="swatch guide"></i> Even pace</span><span><i class="swatch-notch"></i> Pace notch</span>`;
+        legendEl.innerHTML = `<span><i class="swatch${entry.swatch ? ' ' + entry.swatch : ''}"></i> ${escapeHtml(entry.label)}</span><span><i class="swatch guide"></i> Even pace</span><span><i class="swatch-notch"></i> Pace notch</span>`;
         detailEl.textContent = `${entry.label} · ${p.detail} · ${percentPrecise(rem)} left`;
       }
 
@@ -1339,6 +1359,9 @@
       if (providers.antigravity && (providers.antigravity.configured || providers.antigravity.last_run)) {
         entries.push({ name: 'Antigravity', key: 'antigravity', info: providers.antigravity });
       }
+      if (providers.grok && (providers.grok.configured || providers.grok.last_run)) {
+        entries.push({ name: 'Grok', key: 'grok', info: providers.grok });
+      }
       if (!entries.length && data.last_run) {
         entries.push({ name: 'Codex', key: 'codex', info: { configured: true, last_run: data.last_run } });
       }
@@ -1359,7 +1382,9 @@
           seg.classList.add('error');
           const hint = item.key === 'codex' && run.status === 'rate_limits_unavailable'
             ? ' (try Refresh or codex login)'
-            : (item.key === 'antigravity' && (run.status.includes('token') || run.status.includes('auth')) ? ' (check Antigravity login)' : '');
+            : (item.key === 'antigravity' && (run.status.includes('token') || run.status.includes('auth')) ? ' (check Antigravity login)'
+            : (item.key === 'grok' && run.status.includes('auth') ? ' (check grok login)'
+            : (item.key === 'grok' && run.status === 'grok_usage_unavailable' ? ' (update the Grok CLI)' : '')));
           seg.innerHTML = `<i class="sdot err"></i><span>${escapeHtml(item.name)} failed (${escapeHtml(run.status)}) at ${escapeHtml(dateTime(run.checked_at))}${escapeHtml(hint)}</span>`;
         } else {
           anyRun = true;
@@ -1393,9 +1418,15 @@
       const agWeek = allWindows.find(w => w.provider === 'antigravity' && w.limit_id === 'gemini' && w.window_kind === 'week');
       const agFive = allWindows.find(w => w.provider === 'antigravity' && w.limit_id === 'gemini' && w.window_kind === '5h');
       const extraAg = allWindows.filter(w => w.provider === 'antigravity' && w.limit_id !== 'gemini');
+      const grokPool = allWindows.find(w => w.provider === 'grok' && w.window_kind === 'week')
+        || allWindows.find(w => w.provider === 'grok' && w.window_kind === 'month');
+      const grokLink = document.getElementById('grok-link');
+      if (grokLink) {
+        grokLink.hidden = !(data.providers?.grok?.configured || grokPool);
+      }
 
       // Keep Weekly on top, 5-hour second, tucked Antigravity pools below.
-      const weekCard = windowCard('week', codexWeek, agWeek);
+      const weekCard = windowCard('week', codexWeek, agWeek, grokPool);
       const fiveCard = windowCard('5h', codexFive, agFive);
       if (weekCard) panels.append(weekCard);
       if (fiveCard) panels.append(fiveCard);

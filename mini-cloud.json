@@ -1,6 +1,6 @@
 {
   "display_name": "ChatGPT Usage",
-  "description": "Codex allowance, history, and burn pace.",
+  "description": "Codex, Antigravity, and Grok allowance, history, and burn pace.",
   "icon": "static/icon.svg",
   "access": "authenticated",
   "access_groups": ["admin"],
@@ -16,7 +16,7 @@
       "name": "collect-usage",
       "schedule": "*/10 * * * *",
       "command": ["python3", "app.py", "collect"],
-      "timeout": "45s",
+      "timeout": "90s",
       "overlap": "forbid",
       "missed": "skip"
     }
