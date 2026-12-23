@@ -495,5 +495,169 @@ class AntigravityCliTest(unittest.TestCase):
         self.assertGreater(antigravity.parse_reset_time("2026-11-22T21:47:12.123456789+01:00"), 0)
 
 
+class GrokTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.db_path = Path(self.directory.name) / "usage.sqlite"
+        patcher = patch.object(app, "DB_PATH", self.db_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.start = 1_800_000_000
+
+    def report(self, **overrides):
+        body = {
+            "status": "ok",
+            "plan": "Premium",
+            "period": "weekly",
+            "usedPercent": 37.5,
+            "resetsAt": "2026-12-08T16:19:54Z",
+            "payAsYouGo": {"mode": "unlimited", "usedCents": 0},
+            "partialFailure": None,
+        }
+        body.update(overrides)
+        return {"accountId": "grok:default", "report": body}
+
+    def test_parsed_samples_reads_weekly_pool(self):
+        import grok
+        row = grok.parsed_samples(self.report(), self.start)[0]
+        self.assertEqual(row[1], "grok:default")
+        self.assertEqual(row[2], "grok:included:week")
+        self.assertEqual(row[3], "included")
+        self.assertEqual(row[6], "week")
+        self.assertEqual(row[7], 10080)
+        self.assertEqual(row[8], 1_796_746_794)
+        self.assertEqual(row[9], 37.5)
+        self.assertEqual(row[10], "grok")
+
+        wrapped = grok.parsed_samples({
+            "accountId": "grok:default",
+            "report": {"ok": {"period": "weekly", "usedPercent": 63.03358613217768,
+                              "resetsAtMs": 1_765_200_000_000}},
+        }, self.start)[0]
+        self.assertEqual(wrapped[6], "week")
+        self.assertEqual(wrapped[8], 1_765_200_000)
+        self.assertEqual(wrapped[9], 63.033586)
+
+        direct = grok.parsed_samples({
+            "accountId": "grok:default",
+            "report": {"planUsage": {"period": "week", "usedPercent": 12, "resetsAt": 1_800_000_100}},
+        }, self.start)[0]
+        self.assertEqual(direct[6], "week")
+        self.assertEqual(direct[7], 10080)
+        self.assertEqual(direct[8], 1_800_000_100)
+
+        partial = grok.parsed_samples(self.report(partialFailure=True), self.start)[0]
+        self.assertIn("partial", partial[5])
+
+        fractional = grok.parsed_samples(
+            self.report(resetsAt="2026-12-08T16:19:54.12345Z"), self.start)[0]
+        self.assertEqual(fractional[8], 1_796_746_794)
+
+    def test_parsed_samples_rejects_unusable_reports(self):
+        import grok
+        cases = [
+            {"accountId": "grok:default", "report": {"managedByTeam": None}},
+            {"accountId": "grok:default", "report": {"type": "noBillingData"}},
+            {"accountId": "grok:default", "report": {"apiKey": {}}},
+            {"accountId": "grok:default", "report": {"status": "error", "period": "weekly", "usedPercent": 10, "resetsAt": "2026-12-08T16:19:54Z"}},
+            {"accountId": "grok:default", "report": {"status": "ok", "plan": "Free", "period": None, "usedPercent": 0.0, "resetsAt": "2027-01-05T11:20:30Z"}},
+            {"accountId": "grok:default", "report": {"ok": {"period": "weekly", "usedPercent": 101, "resetsAtMs": 1_800_000_100_000}}},
+            {"accountId": "grok:default", "report": {"ok": {"period": "weekly", "usedPercent": True, "resetsAtMs": 1_800_000_100_000}}},
+            {"accountId": "grok:default", "report": {"ok": {"period": "daily", "usedPercent": 10, "resetsAtMs": 1_800_000_100_000}}},
+            {"accountId": "grok:default", "report": {"ok": {"period": "weekly", "usedPercent": 10}}},
+        ]
+        expected = [
+            "grok_managed_by_team",
+            "grok_no_billing_data",
+            "grok_api_meter",
+            "grok_quota_unavailable",
+            "grok_quota_unavailable",
+            "grok_quota_unavailable",
+            "grok_quota_unavailable",
+            "grok_quota_unavailable",
+            "grok_quota_unavailable",
+        ]
+        for payload, status in zip(cases, expected):
+            with self.subTest(status=status):
+                with self.assertRaisesRegex(grok.GrokError, f"^{status}$"):
+                    grok.parsed_samples(payload, self.start)
+
+    def test_collection_stores_grok_without_changing_codex_failure(self):
+        with patch.object(app, "GROK_BIN", "/usr/local/bin/grok"), \
+                patch.object(app, "read_limits", side_effect=app.CollectionError("codex_unavailable")), \
+                patch.object(app, "read_grok_limits", return_value=self.report()), \
+                patch.object(app.time, "time", return_value=self.start):
+            self.assertEqual(app.collect(), 1)
+            dash = app.dashboard()
+        self.assertFalse(dash["providers"]["codex"]["last_run"]["ok"])
+        self.assertTrue(dash["providers"]["grok"]["configured"])
+        self.assertTrue(dash["providers"]["grok"]["last_run"]["ok"])
+        self.assertEqual(dash["providers"]["grok"]["last_run"]["sample_count"], 1)
+        window = dash["windows"][0]
+        self.assertEqual(window["provider"], "grok")
+        self.assertEqual(window["window_kind"], "week")
+        self.assertEqual(window["used_percent"], 37.5)
+        self.assertEqual(len(app.history("grok:included:week", window["resets_at"], provider="grok")), 1)
+
+
+class GrokCliTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+
+    def fake_grok(self, script_body):
+        executable = Path(self.directory.name) / "grok"
+        executable.write_text("#!/usr/bin/env python3\nimport json, sys, time\n" + script_body, encoding="utf-8")
+        executable.chmod(0o700)
+        return executable
+
+    def test_read_limits_runs_grok_usage_json(self):
+        import grok
+        payload = {
+            "status": "ok",
+            "plan": "Premium",
+            "period": "weekly",
+            "usedPercent": 63.03358613217768,
+            "resetsAt": "2026-12-08T16:19:54Z",
+            "payAsYouGo": {"mode": "unlimited", "usedCents": 0},
+            "partialFailure": None,
+        }
+        binary = self.fake_grok(
+            'assert sys.argv[1:] == ["usage", "--json"]\n'
+            f'print(json.dumps({payload!r}))\n')
+        result = grok.read_limits(str(binary))
+        self.assertEqual(result["accountId"], "grok:default")
+        self.assertEqual(result["report"], payload)
+        row = grok.parsed_samples(result, 1_800_000_000)[0]
+        self.assertEqual((row[6], row[8], row[9]), ("week", 1_796_746_794, 63.033586))
+
+    def test_read_limits_maps_cli_failures(self):
+        import grok
+        with self.assertRaisesRegex(grok.GrokError, "^grok_unconfigured$"):
+            grok.read_limits("")
+        with self.assertRaisesRegex(grok.GrokError, "^grok_unavailable$"):
+            grok.read_limits("/nonexistent/grok")
+
+        cases = [
+            ('print("Error: Not signed in. Run grok login --device-code", file=sys.stderr)\nsys.exit(1)\n',
+             "grok_auth_required"),
+            ('print("Error: `grok usage` can\'t show your plan\'s usage here yet.", file=sys.stderr)\nsys.exit(1)\n',
+             "grok_usage_unavailable"),
+            ('print("Usage limits are managed by your team.")\n', "grok_managed_by_team"),
+            ('print("No billing data available.")\n', "grok_no_billing_data"),
+            ('print("not-json")\n', "grok_quota_unavailable"),
+            ('print(json.dumps(["weekly"]))\n', "grok_quota_unavailable"),
+        ]
+        for script, expected in cases:
+            with self.subTest(expected=expected):
+                with self.assertRaisesRegex(grok.GrokError, f"^{expected}$"):
+                    grok.read_limits(str(self.fake_grok(script)))
+
+        with patch.object(grok, "GROK_TIMEOUT", 0.1):
+            with self.assertRaisesRegex(grok.GrokError, "^grok_timeout$"):
+                grok.read_limits(str(self.fake_grok("time.sleep(5)\n")))
+
+
 if __name__ == "__main__":
     unittest.main()
