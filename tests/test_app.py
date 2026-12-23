@@ -588,7 +588,7 @@ class GrokTest(unittest.TestCase):
                 patch.object(app, "read_limits", side_effect=app.CollectionError("codex_unavailable")), \
                 patch.object(app, "read_grok_limits", return_value=self.report()), \
                 patch.object(app.time, "time", return_value=self.start):
-            self.assertEqual(app.collect(), 1)
+            self.assertEqual(app.collect(), 0)  # A missing CLI is not a failed run.
             dash = app.dashboard()
         self.assertFalse(dash["providers"]["codex"]["last_run"]["ok"])
         self.assertTrue(dash["providers"]["grok"]["configured"])
@@ -657,6 +657,141 @@ class GrokCliTest(unittest.TestCase):
         with patch.object(grok, "GROK_TIMEOUT", 0.1):
             with self.assertRaisesRegex(grok.GrokError, "^grok_timeout$"):
                 grok.read_limits(str(self.fake_grok("time.sleep(5)\n")))
+
+
+class ProviderDegradationTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.now = 1_800_000_000
+        for name, value in (("DB_PATH", Path(self.directory.name) / "usage.sqlite"),
+                            ("CODEX_BIN", ""), ("CLAUDE_BIN", ""),
+                            ("AGY_BIN", ""), ("GROK_BIN", "")):
+            patcher = patch.object(app, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch.object(app.time, "time", return_value=self.now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def claude_result(self):
+        return {"accountId": "claude:org", "rateLimits": {
+            "five_hour": {"utilization": 0, "resets_at": None},
+            "seven_day": {"utilization": 42, "resets_at": "2027-01-18T00:00:00+00:00"}}}
+
+    def test_no_configured_provider_is_not_an_error(self):
+        self.assertEqual(app.collect(), 0)
+        dash = app.dashboard()
+        self.assertEqual(dash["windows"], [])
+        self.assertIsNone(dash["last_run"])
+        for provider in app.PROVIDERS:
+            self.assertEqual(dash["providers"][provider],
+                             {"configured": False, "last_run": None})
+
+    def test_missing_clis_do_not_affect_a_working_provider(self):
+        missing = "/nonexistent/cli"
+        with patch.object(app, "CODEX_BIN", missing), patch.object(app, "AGY_BIN", missing), \
+                patch.object(app, "GROK_BIN", missing), patch.object(app, "CLAUDE_BIN", "claude"), \
+                patch.object(app, "read_claude_limits", return_value=self.claude_result()):
+            self.assertEqual(app.collect(), 0)
+            dash = app.dashboard()
+        self.assertEqual({w["provider"] for w in dash["windows"]}, {"claude"})
+        for provider in ("codex", "antigravity", "grok"):
+            self.assertEqual(dash["providers"][provider]["last_run"]["status"],
+                             f"{provider}_unavailable")
+
+    def test_run_fails_when_every_configured_cli_is_missing(self):
+        with patch.object(app, "CLAUDE_BIN", "/nonexistent/claude"):
+            self.assertEqual(app.collect(), 1)
+
+    def test_unexpected_provider_error_is_contained(self):
+        with patch.object(app, "CODEX_BIN", "codex"), patch.object(app, "CLAUDE_BIN", "claude"), \
+                patch.object(app, "read_limits", side_effect=TypeError("private detail")), \
+                patch.object(app, "read_claude_limits", return_value=self.claude_result()):
+            self.assertEqual(app.collect(), 1)
+            dash = app.dashboard()
+        self.assertEqual(dash["providers"]["codex"]["last_run"]["status"], "codex_internal_error")
+        self.assertTrue(dash["providers"]["claude"]["last_run"]["ok"])
+
+    def test_claude_unused_session_is_idle_and_week_is_anchored(self):
+        with patch.object(app, "CLAUDE_BIN", "claude"), \
+                patch.object(app, "read_claude_limits", return_value=self.claude_result()):
+            self.assertEqual(app.collect(), 0)
+        five, week = app.dashboard()["windows"]
+        self.assertEqual((five["window_kind"], five["idle"], five["resets_at"]), ("5h", True, 0))
+        self.assertEqual((week["window_kind"], week["idle"], week["used_percent"]),
+                         ("week", False, 42))
+        self.assertEqual(len(app.history("claude:seven_day", week["resets_at"], "claude")), 1)
+
+
+class ClaudeTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+
+    def fake_claude(self, body):
+        executable = Path(self.directory.name) / "claude"
+        executable.write_text(f"#!{sys.executable}\n" + """import json, sys, time
+def reply(kind, body, subtype="success"):
+    print(json.dumps({"type": "control_response", "response": {
+        "request_id": kind, "subtype": subtype, "response": body}}))
+""" + body, encoding="utf-8")
+        executable.chmod(0o700)
+        return str(executable)
+
+    def test_reads_usage_without_sending_a_prompt(self):
+        import claude
+        result = claude.read_limits(self.fake_claude("""
+sent = [json.loads(line) for line in sys.stdin]
+assert [m["type"] for m in sent] == ["control_request"] * 2
+print("unrelated output")
+print(json.dumps({"type": "system"}))
+for m in sent:
+    kind = m["request"]["subtype"]
+    reply(m["request_id"], {"stored_login_organization_uuid": "org"} if kind == "initialize"
+          else {"rate_limits_available": True, "rate_limits": {
+              "five_hour": {"utilization": 12.5, "resets_at": "2027-01-15T10:00:00.123456+00:00"},
+              "seven_day": {"utilization": 104, "resets_at": "2027-01-18T00:00:00Z"},
+              "seven_day_opus": None}})
+"""))
+        rows = claude.parsed_samples(result, 1_800_000_000)
+        self.assertEqual([(r[1], r[2], r[6], r[7], r[8], r[9], r[10]) for r in rows], [
+            ("claude:org", "claude:five_hour", "5h", 300, 1_800_007_200, 12.5, "claude"),
+            ("claude:org", "claude:seven_day", "week", 10080, 1_800_230_400, 100.0, "claude")])
+
+    def test_maps_cli_failures(self):
+        import claude
+        for binary, status in (("", "claude_unconfigured"),
+                               ("/nonexistent/claude", "claude_unavailable")):
+            with self.assertRaisesRegex(claude.ClaudeError, f"^{status}$"):
+                claude.read_limits(binary)
+        cases = [
+            ('reply("initialize", {"account": {"tokenSource": "none"}})\n'
+             'reply("get_usage", {"rate_limits_available": False})\n', "claude_auth_required"),
+            ('reply("initialize", {"account": {"tokenSource": "apiKey"}})\n'
+             'reply("get_usage", {"rate_limits_available": False})\n', "claude_no_subscription"),
+            ('reply("initialize", {})\nreply("get_usage", {}, "error")\n',
+             "claude_usage_unsupported"),
+            ('print("not json")\nsys.exit(1)\n', "claude_quota_unavailable"),
+        ]
+        for script, status in cases:
+            with self.subTest(status=status):
+                with self.assertRaisesRegex(claude.ClaudeError, f"^{status}$"):
+                    claude.read_limits(self.fake_claude(script))
+        with patch.object(claude, "CLAUDE_TIMEOUT", 0.1):
+            with self.assertRaisesRegex(claude.ClaudeError, "^claude_timeout$"):
+                claude.read_limits(self.fake_claude("time.sleep(5)\n"))
+
+    def test_rejects_unusable_windows(self):
+        import claude
+        for limits, status in (
+                (None, "claude_quota_unavailable"),
+                ({}, "claude_no_windows"),
+                ({"five_hour": {"utilization": True, "resets_at": None}}, "claude_no_windows"),
+                ({"five_hour": {"utilization": 5, "resets_at": None}}, "claude_no_windows")):
+            with self.subTest(limits=limits):
+                with self.assertRaisesRegex(claude.ClaudeError, f"^{status}$"):
+                    claude.parsed_samples({"accountId": "a", "rateLimits": limits}, 1)
 
 
 if __name__ == "__main__":

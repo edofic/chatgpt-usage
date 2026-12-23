@@ -1,6 +1,6 @@
 {
   "display_name": "ChatGPT Usage",
-  "description": "Codex, Antigravity, and Grok allowance, history, and burn pace.",
+  "description": "Codex, Claude, Antigravity, and Grok allowance, history, and burn pace.",
   "icon": "static/icon.svg",
   "access": "authenticated",
   "access_groups": ["admin"],

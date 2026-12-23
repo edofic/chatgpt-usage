@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Collect Codex, Antigravity, and Grok plan limits and serve a read-only dashboard."""
+"""Collect Codex, Claude, Antigravity, and Grok plan limits and serve a read-only dashboard."""
 
 import antigravity
+import claude
 import grok
 import fcntl
 import json
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import time
 import rightsizing
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -20,16 +22,23 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("DATABASE_PATH", ROOT / "data" / "usage.sqlite"))
-CODEX_BIN = os.environ.get("CODEX_BIN", "codex")
+CODEX_BIN = os.environ.get("CODEX_BIN", "codex").strip()
+CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "").strip()
 AGY_BIN = os.environ.get("AGY_BIN", "").strip()
 GROK_BIN = os.environ.get("GROK_BIN", "").strip()
 KINDS = {300: "5h", 10080: "week"}
 RESET_TOLERANCE = 60  # Reported reset timestamps can vary by a few seconds.
-PROVIDERS = ("codex", "antigravity", "grok")
+PROVIDERS = ("codex", "claude", "antigravity", "grok")
 
 
 class CollectionError(Exception):
     pass
+
+
+def configured_binaries():
+    """Map each provider to its CLI; an empty value turns that provider off."""
+    return {"codex": CODEX_BIN, "claude": CLAUDE_BIN,
+            "antigravity": AGY_BIN, "grok": GROK_BIN}
 
 
 def database():
@@ -190,6 +199,12 @@ def read_limits():
         process.stdout.close()
 
 
+def read_claude_limits():
+    if not CLAUDE_BIN:
+        raise CollectionError("claude_unconfigured")
+    return claude.read_limits(CLAUDE_BIN)
+
+
 def read_antigravity_limits():
     if not AGY_BIN:
         raise CollectionError("antigravity_unconfigured")
@@ -241,6 +256,14 @@ def parsed_samples(result, sampled_at):
     return rows
 
 
+FETCHERS = {
+    "codex": lambda at: parsed_samples(read_limits(), at),
+    "claude": lambda at: claude.parsed_samples(read_claude_limits(), at),
+    "antigravity": lambda at: antigravity.parsed_samples(read_antigravity_limits(), at),
+    "grok": lambda at: grok.parsed_samples(read_grok_limits(), at),
+}
+
+
 def collect(min_age=0):
     """Serialize cron and browser refreshes, and reuse a recent result."""
     DB_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -249,21 +272,29 @@ def collect(min_age=0):
         return collect_locked(min_age)
 
 
-def _collect_provider(connection, provider, now, min_age, fetcher):
-    if min_age:
-        latest = connection.execute("""SELECT checked_at FROM collection_runs
-            WHERE provider = ? ORDER BY id DESC LIMIT 1""", (provider,)).fetchone()
-        if latest and now - latest["checked_at"] < min_age:
-            return 0
+def _provider_due(connection, provider, now, min_age):
+    if not min_age:
+        return True
+    latest = connection.execute("""SELECT checked_at FROM collection_runs
+        WHERE provider = ? ORDER BY id DESC LIMIT 1""", (provider,)).fetchone()
+    return not latest or now - latest["checked_at"] >= min_age
+
+
+def _fetch_provider(provider, now):
+    """Return (rows, status); one provider's failure must never affect another."""
     try:
-        rows = fetcher(now)
-    except (CollectionError, antigravity.AntigravityError, grok.GrokError) as exc:
-        connection.execute("""INSERT INTO collection_runs
-            (checked_at, ok, status, provider) VALUES (?, 0, ?, ?)""",
-                           (now, str(exc), provider))
-        connection.commit()
-        print(f"{provider} usage collection failed: {exc}", file=sys.stderr)
-        return 1
+        return FETCHERS[provider](now), "ok"
+    except (CollectionError, antigravity.AntigravityError, claude.ClaudeError,
+            grok.GrokError) as exc:
+        return [], str(exc)
+    except Exception as exc:
+        # Only the type is logged: the message could quote a provider's reply.
+        print(f"{provider} collector raised {type(exc).__name__}", file=sys.stderr)
+        return [], f"{provider}_internal_error"
+
+
+def _store_result(connection, provider, now, rows, status):
+    ok = status == "ok"
     with connection:
         connection.executemany("""INSERT OR REPLACE INTO samples
             (sampled_at, account_id, source_key, limit_id, limit_name,
@@ -271,33 +302,36 @@ def _collect_provider(connection, provider, now, min_age, fetcher):
              used_percent, provider)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", rows)
         connection.execute("""INSERT INTO collection_runs
-            (checked_at, ok, status, sample_count, provider) VALUES (?, 1, 'ok', ?, ?)""",
-                           (now, len(rows), provider))
-    print(f"stored {len(rows)} {provider} usage window(s)")
-    return 0
+            (checked_at, ok, status, sample_count, provider) VALUES (?, ?, ?, ?, ?)""",
+                           (now, int(ok), status, len(rows), provider))
+    if ok:
+        print(f"stored {len(rows)} {provider} usage window(s)")
+    else:
+        print(f"{provider} usage collection failed: {status}", file=sys.stderr)
 
 
 def collect_locked(min_age):
+    """Collect every configured provider.
+
+    A missing CLI is recorded but only fails the run when nothing else worked.
+    """
     now = int(time.time())
     connection = database()
     try:
-        exit_code = _collect_provider(
-            connection, "codex", now, min_age,
-            lambda at: parsed_samples(read_limits(), at),
-        )
-        if AGY_BIN:
-            ag_exit = _collect_provider(
-                connection, "antigravity", now, min_age,
-                lambda at: antigravity.parsed_samples(read_antigravity_limits(), at),
-            )
-            exit_code = max(exit_code, ag_exit)
-        if GROK_BIN:
-            grok_exit = _collect_provider(
-                connection, "grok", now, min_age,
-                lambda at: grok.parsed_samples(read_grok_limits(), at),
-            )
-            exit_code = max(exit_code, grok_exit)
-        return exit_code
+        due = [provider for provider, binary in configured_binaries().items()
+               if binary and _provider_due(connection, provider, now, min_age)]
+        if not due:
+            return 0
+        # Fetch in parallel so one slow CLI cannot use up the others' time.
+        with ThreadPoolExecutor(max_workers=len(due)) as pool:
+            results = list(pool.map(lambda provider: _fetch_provider(provider, now), due))
+        for provider, (rows, status) in zip(due, results):
+            _store_result(connection, provider, now, rows, status)
+        statuses = {provider: status for provider, (_, status) in zip(due, results)}
+        if "ok" not in statuses.values():
+            return 1
+        return int(any(status not in ("ok", f"{provider}_unavailable")
+                       for provider, status in statuses.items()))
     finally:
         connection.close()
 
@@ -375,8 +409,7 @@ def dashboard():
         for provider in PROVIDERS:
             provider_runs[provider] = row_dict(connection.execute("""SELECT checked_at, ok, status, sample_count
                 FROM collection_runs WHERE provider = ? ORDER BY id DESC LIMIT 1""", (provider,)).fetchone())
-        run = (provider_runs["codex"] or provider_runs["antigravity"]
-               or provider_runs["grok"])
+        run = next((provider_runs[p] for p in PROVIDERS if provider_runs[p]), None)
         windows = []
         for provider in PROVIDERS:
             account = connection.execute("""SELECT account_id FROM samples
@@ -414,11 +447,8 @@ def dashboard():
         return {
             "last_run": run,
             "providers": {
-                "codex": {"configured": True, "last_run": provider_runs["codex"]},
-                "antigravity": {"configured": bool(AGY_BIN),
-                                "last_run": provider_runs["antigravity"]},
-                "grok": {"configured": bool(GROK_BIN),
-                         "last_run": provider_runs["grok"]},
+                provider: {"configured": bool(binary), "last_run": provider_runs[provider]}
+                for provider, binary in configured_binaries().items()
             },
             "server_time": int(time.time()),
             "windows": windows,

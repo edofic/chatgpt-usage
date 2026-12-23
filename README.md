@@ -62,7 +62,8 @@ The standalone server binds only to loopback and has no built-in authentication.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `CODEX_BIN` | `codex` | Codex executable name or absolute path. |
+| `CODEX_BIN` | `codex` | Codex executable name or absolute path. Set it to an empty value to turn Codex collection off. |
+| `CLAUDE_BIN` | unset | Optional Claude Code CLI executable (tested with 2.1.357), signed in with a Claude subscription as the same OS user that runs the collector. When unset, Claude limits are not collected. |
 | `AGY_BIN` | unset | Optional Antigravity CLI executable (`agy` v1.5.22+ with `agy usage --json`). When unset, Antigravity limits are not collected. |
 | `GROK_BIN` | unset | Optional Grok CLI executable (`grok usage --json` on Grok 2.0.9+). Sign in with `grok login` as the same OS user that runs the collector. When unset, Grok limits are not collected. |
 | `DATABASE_PATH` | `data/usage.sqlite` beside `app.py` | SQLite history database; its parent directory is created automatically. |
@@ -89,6 +90,10 @@ Open <http://127.0.0.1:8000>. The demo creates a temporary database with a curre
 
 The collector calls [`account/rateLimits/read`](https://learn.chatgpt.com/docs/app-server). This dashboard shows Codex allowance reported by that endpoint; it does not track every ChatGPT message limit. The web view shows weekly and five-hour windows when reported, each with its own history selector. Windows are identified by their reported duration, since a plan change can move the weekly allowance between the primary and secondary slots. Other reported durations are retained by the collector.
 
+When `CLAUDE_BIN` is set, collection also asks the Claude Code CLI for plan usage through its `get_usage` control request and charts the five-hour and weekly (all models) windows. No prompt is sent to a model, so checks do not consume allowance. This control request is not a documented stable interface; a CLI that does not answer it is reported as `claude_usage_unsupported`. Model-specific weekly limits and extra-usage credits are not charted.
+
+Providers are independent. They are checked in parallel, and a failure in one leaves the others and all previous samples intact. Providers without a configured CLI are skipped. A configured CLI that is missing from the machine is shown as not available, and fails the collector run only if no other provider succeeded; other failures, such as an expired login or a timeout, still make the run exit nonzero.
+
 When `GROK_BIN` is set, collection also runs `grok usage --json` and charts the included weekly subscription pool. That pool is the allowance shared by the Grok subscription, including Grok Build and Cursor on The X Subscription. Prepaid credit and API-key spend are separate meters and are not charted. The command needs `grok login` for the collector user. A signed-out CLI, a team-managed limit, or a CLI that cannot report plan usage leaves the previous Grok samples in place and records a status on the dashboard.
 
 If a refresh fails with `rate_limits_unavailable`, previous samples remain visible. Try Refresh again; a failure just after changing plans may be temporary. If failures persist, run `codex login` as the user running the collector, then refresh the dashboard.
@@ -97,7 +102,7 @@ Only account identifiers, bucket metadata, percentages, and timestamps are store
 
 The window selector groups small reset-time variations and moving reset estimates while an allowance is unused into one observed window. Raw timestamps remain stored. Five-hour charts show only the five hours ending at reset; weekly charts also include idle samples before activity anchors the window's start.
 
-The even-pace line runs from 100% remaining at the inferred window start to 0% at reset, staying at 100% during any preceding idle period. It is a planning reference and does not account for changing allowance, rolling windows, or resets between samples. Bursts between samples may be missed. Failed collection records a status code and leaves previous samples visible; a manual collector run exits nonzero on failure.
+The even-pace line runs from 100% remaining at the inferred window start to 0% at reset, staying at 100% during any preceding idle period. It is a planning reference and does not account for changing allowance, rolling windows, or resets between samples. Bursts between samples may be missed. Failed collection records a status code and leaves previous samples visible.
 
 ## Compare subscription plans
 
